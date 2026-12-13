@@ -3,7 +3,8 @@ import {
   IErrorResponse,
   CustomError
 } from '@wellmax-shaan/jobber-shared';
-import 'dotenv/config'
+import dotenv from 'dotenv';
+dotenv.config({})
 import {
   Application,
   Request,
@@ -23,14 +24,22 @@ import http from 'http';
 import {config} from './config'
 import { elasticSearch } from '@gateway/elasticsearch';
 import { appRoutes } from '@gateway/routes';
+import { Server } from 'socket.io';
+import { createClient } from 'redis';
+import { createAdapter } from '@socket.io/redis-adapter';
+import { SocketIOAppHandler } from '@gateway/sockets/socket';
 
 const SERVER_PORT = 4000;
+export let socketIO :Server;
+
+
 
 const log: Logger = winstonLogger(
   `${config.ELASTIC_SEARCH_URL}`,
   'apigatewayServer',
   'debug'
 );
+
 
 export class GatewayServer {
   private app: Application;
@@ -118,12 +127,14 @@ export class GatewayServer {
     );
   }
 
-  private startServer(app: Application): void {
+  private async startServer(app: Application): Promise<void> {
     try {
       const httpServer: http.Server = new http.Server(app);
 
+      const sockerIO:Server =  await this.createSocketIO(httpServer)
       this.startHttpServer(httpServer);
 
+      this.socketIOConnections(sockerIO)
       log.info(
         `Gateway server has started with process id ${process.pid}`
       );
@@ -131,6 +142,24 @@ export class GatewayServer {
       log.error('GatewayService startServer() error method:', error);
     }
   }
+
+
+  private async createSocketIO(httpServer: http.Server): Promise<Server> {
+  const io: Server = new Server(httpServer, {
+    cors: {
+      origin: `${config.CLIENT_URL}`,
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']
+    }
+  });
+  const pubClient = createClient({ url: config.REDIS_HOST });
+  const subClient = pubClient.duplicate();
+  await Promise.all([pubClient.connect(), subClient.connect()]);
+  io.adapter(createAdapter(pubClient, subClient));
+  socketIO = io;
+
+  return io
+  
+} 
 
   private startHttpServer(httpServer: http.Server): void {
     httpServer.listen(SERVER_PORT, () => {
@@ -141,4 +170,9 @@ export class GatewayServer {
       log.error('GatewayService HTTP server error:', error);
     });
   }
+
+  private socketIOConnections(io: Server): void {
+  const socketIoApp = new SocketIOAppHandler(io);
+  socketIoApp.listen();
+}
 }
